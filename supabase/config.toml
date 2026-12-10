@@ -1,0 +1,6 @@
+project_id = "relief-x"
+
+[functions.operations]
+# The function verifies the bearer with Supabase Auth. This supports projects
+# using asymmetric JWT signing keys as well as the legacy gateway keys.
+verify_jwt = false

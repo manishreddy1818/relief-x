@@ -1,0 +1,132 @@
+.mission-panel {
+  container: mission-list / inline-size;
+}
+
+.mission-table .mission-cell-id small { font-family: var(--mono); }
+.mission-table .mission-cell-cargo { white-space: normal; }
+.mission-table tbody tr:focus-within td { background: var(--panel-raised); }
+
+@container mission-list (width > 620px) {
+  .mission-table :is(.mission-cell-status, .mission-cell-risk, .mission-cell-review) { width: 1%; }
+}
+
+@container mission-list (max-width: 620px) {
+  .mission-table, .mission-table tbody { display: block; }
+  .mission-table thead {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .mission-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, auto) 34px;
+    grid-template-areas: "identity status review" "destination risk review" "cargo cargo cargo";
+    align-items: start;
+    gap: 5px 9px;
+    padding: 10px 11px;
+    border-top: 1px solid var(--line);
+  }
+  .mission-table tbody tr:first-child { border-top: 0; }
+  .mission-table tbody tr:is(:hover, :focus-within) { background: var(--panel-raised); }
+  .mission-table tbody td {
+    width: auto;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .mission-table .mission-cell-id { grid-area: identity; }
+  .mission-table .mission-cell-status { grid-area: status; }
+  .mission-table .mission-cell-risk { grid-area: risk; }
+  .mission-table .mission-cell-status, .mission-table .mission-cell-risk { justify-self: end; }
+  .mission-table .mission-cell-destination { grid-area: destination; }
+  .mission-table .mission-cell-cargo {
+    grid-area: cargo;
+    display: flex;
+    gap: 3px 8px;
+    flex-wrap: wrap;
+    align-items: baseline;
+  }
+  .mission-table .mission-cell-cargo small { margin-top: 0; }
+  .mission-table .mission-cell-review { grid-area: review; justify-self: end; align-self: center; }
+  .mission-table .mission-cell-review .button { min-width: 32px; min-height: 32px; }
+  .mission-table .status, .mission-table .risk-badge { white-space: normal; }
+  .mission-table .status > i { flex: none; }
+}
+
+.dialog-content.detail-shell--mission {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mission-inspector {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-block-size: 0;
+}
+.mission-inspector > .dialog-header { flex: none; }
+.mission-inspector-body {
+  display: grid;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  align-content: start;
+  gap: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.mission-inspector-section {
+  min-inline-size: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-subtle);
+}
+.mission-inspector-section h3 {
+  margin: 0 0 7px;
+  font: 500 10px/1.4 var(--mono);
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--quiet);
+}
+.mission-inspector-section .detail-grid, .mission-inspector-section .stock-list { margin-block: 0; }
+.mission-inspector-section .detail-grid > div { background: var(--panel); min-height: 43px; padding: 6px 8px; }
+.mission-inspector-section .detail-grid .text-action { text-align: left; }
+.mission-inspector-section .route-detail-link { margin-top: 7px; }
+.mission-inspector-evidence {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 9px;
+}
+.mission-inspector-evidence div { min-inline-size: 0; overflow-wrap: anywhere; }
+.mission-inspector-evidence dt { color: var(--quiet); font-size: 10px; }
+.mission-inspector-evidence dd { margin: 3px 0 0; color: var(--text); font-size: 12px; }
+.mission-inspector-evidence small { display: block; margin-top: 2px; color: var(--muted); font-size: 10px; }
+.mission-inspector-reports { margin: 8px 0 0; padding-left: 16px; color: var(--muted); font-size: 11px; }
+.mission-inspector-reports li { margin-top: 5px; }
+
+.mission-inspector-actions {
+  display: grid;
+  flex: none;
+  gap: 6px;
+  max-block-size: 54dvh;
+  margin-top: 11px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.mission-inspector-actions .detail-primary, .mission-inspector-actions .detail-message { margin: 0; }
+.mission-inspector-actions .detail-form { margin: 0; gap: 7px; }
+.mission-inspector-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.mission-inspector-secondary > .button { flex: 1 0 auto; }
