@@ -1,10 +1,8 @@
 import { useState, type FormEvent } from 'react'
 import { ArrowUpRight, CircleCheck, ClipboardCheck, Network, Route as RouteIcon, Truck } from 'lucide-react'
-import { assessRoute } from '../../supabase/functions/_shared/relief/planning.ts'
 import { getScenario } from '../../supabase/functions/_shared/relief/scenarios.ts'
 import type { Actor, Command, Mission, OperationState, Provenance, RoadStatus } from '../../supabase/functions/_shared/relief/model.ts'
 import { getMissionRuns } from '../lib/execution-history'
-import { useRouteEvidenceTime } from '../lib/route-evidence-time'
 import { number, riskScores, shortDate, total } from '../lib/utils'
 import { MissionStatus, type Detail } from './dashboard'
 import { Button } from './ui/button'
@@ -54,13 +52,12 @@ function MissionNoteForm({ action, missionId, busy, run, close }: Pick<Props, 'r
 
 export function MissionDetails({ mission, state, actor, working, open, run }: Props) {
   const [noteRequest, setNoteRequest] = useState<{ missionId: string; action: NoteAction } | null>(null)
-  const evidenceTime = useRouteEvidenceTime(state.updatedAt)
   const scenario = getScenario(state.scenarioId)
   const zone = state.zones.find(({ id }) => id === mission.zoneId)
   const supplier = state.suppliers.find(({ id }) => id === mission.supplierId)
   const vehicle = state.vehicles.find(({ id }) => id === mission.vehicleId)
   const route = state.routes.find(({ id }) => id === mission.routeId)
-  const assessment = route && assessRoute(route, state.roadReports, evidenceTime)
+  const assessment = state.assessments.find(({ routeId }) => routeId === mission.routeId)
   const reports = route ? state.roadReports.filter(({ corridorId }) => route.corridors.includes(corridorId)) : []
   const observedAt = route?.evidence.observedAt
   const risk = assessment?.risk ?? 'unknown'
@@ -80,11 +77,11 @@ export function MissionDetails({ mission, state, actor, working, open, run }: Pr
   const eligible = Boolean(assessment?.dispatchable && vehicle?.availability === 'available')
   const currentApproval = Boolean(mission.approval?.actorId
     && mission.approval.evidenceAt === route?.evidence.observedAt
-    && Date.parse(mission.approval.at) <= evidenceTime.getTime())
+    && assessment && Date.parse(mission.approval.at) <= Date.parse(assessment.assessedAt))
   const noteAction = noteRequest?.missionId === mission.id && (noteRequest.action === 'cancel_mission' ? canCancel : canFail)
     ? noteRequest.action : null
   const actionsPaused = busy || noteAction !== null
-  const assignmentRequired = planned || pending || approved
+  const assignmentRequired = planned || pending || approved || (dispatched && operator)
   const assessmentNote = assessment?.summary ?? 'Current route evidence is required.'
   const showActions = pending || approved || canCancel || (operator && (planned || underway)) || (assignmentRequired && !eligible)
 
@@ -159,7 +156,7 @@ export function MissionDetails({ mission, state, actor, working, open, run }: Pr
       {approved && controller && <Button variant="primary" className="detail-primary" disabled={actionsPaused || !eligible || !currentApproval} onClick={() => void run(
         { type: 'dispatch', missionId: mission.id }, `${mission.id} marked dispatched in this exercise.`,
       )}><Truck size={16} />Record exercise dispatch</Button>}
-      {dispatched && operator && <Button variant="primary" className="detail-primary" disabled={actionsPaused} onClick={() => void run(
+      {dispatched && operator && <Button variant="primary" className="detail-primary" disabled={actionsPaused || !eligible} onClick={() => void run(
         { type: 'start_transit', missionId: mission.id }, `${mission.id} marked in transit in this exercise.`,
       )}><Truck size={16} />Mark in transit</Button>}
       {mission.status === 'en_route' && operator && <Button variant="primary" className="detail-primary" disabled={actionsPaused} onClick={() => void run(

@@ -196,6 +196,17 @@ export type Command =
   | { type: 'hold_mission' | 'submit_mission' | 'start_transit'; missionId: string }
   | { type: 'cancel_mission' | 'fail_mission'; missionId: string; note: string }
 
+const planningCommands = new Set<Command['type']>(['run', 'inventory_update', 'road_update', 'confirm_route', 'zone_update', 'vehicle_update'])
+const controllerCommands = new Set<Command['type']>(['confirm_route', 'approve', 'dispatch', 'cancel_mission'])
+
+export function isPlanningCommand(type: Command['type']): boolean {
+  return planningCommands.has(type)
+}
+
+export function requiresController(type: Command['type']): boolean {
+  return controllerCommands.has(type)
+}
+
 export type OperationRequest =
   | { action: 'snapshot'; scenarioId: ScenarioId }
   | { action: 'command'; scenarioId: ScenarioId; requestId: string; expectedRevision: number; command: Command }

@@ -32,16 +32,17 @@ function SignalRow({ signal, unread, onClick }: { signal: OperationalSignal; unr
   </li>
 }
 
-export function NotificationsDialog({ notifications, isRead, onMarkAll, onNavigate, onClose }: {
+export function NotificationsDialog({ notifications, isRead, onMarkAll, onNavigate, onClose, onCloseAutoFocus }: {
   notifications: OperationalSignal[]
   isRead: (id: string) => boolean
   onMarkAll: (ids: string[]) => void
   onNavigate: NavigateSignal
   onClose: () => void
+  onCloseAutoFocus: (event: Event) => void
 }) {
   const unread = notifications.filter((notification) => !isRead(notification.id))
   return <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
-    <DialogContent className="notifications-dialog">
+    <DialogContent className="notifications-dialog" onCloseAutoFocus={onCloseAutoFocus}>
       <header className="notifications-header">
         <span className="panel-heading-icon"><Bell size={17} aria-hidden="true" /></span>
         <div><DialogTitle>Notifications</DialogTitle><DialogDescription aria-live="polite">{unread.length} unread</DialogDescription></div>

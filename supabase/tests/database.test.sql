@@ -173,7 +173,15 @@ $test$;
 reset role;
 
 do $test$
+declare
+  mutation_rpc regprocedure := 'public.relief_commit(text, uuid, integer, uuid, jsonb, jsonb, jsonb, jsonb)'::regprocedure;
 begin
+  if has_function_privilege('anon', mutation_rpc, 'execute')
+    or has_function_privilege('authenticated', mutation_rpc, 'execute')
+    or not has_function_privilege('service_role', mutation_rpc, 'execute') then
+    raise exception 'the final mutation RPC must execute only through the service role';
+  end if;
+
   if not exists (
     select 1 from pg_publication_tables
     where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'relief_workspaces'

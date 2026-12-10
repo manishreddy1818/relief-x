@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { DomainError } from '../functions/_shared/relief/model.ts'
-import { parseOperationRequest, requiredBearerToken } from '../functions/operations/request.ts'
+import { parseOperationRequest, readOperationRequest, requiredBearerToken } from '../functions/operations/request.ts'
 
 const base = {
   action: 'command',
@@ -67,4 +67,47 @@ Deno.test('only a bearer header can supply a token to Supabase Auth', () => {
     assert.throws(() => requiredBearerToken(new Headers({ authorization: auth })), DomainError)
   }
   assert.throws(() => requiredBearerToken(new Headers()), DomainError)
+})
+
+const roadRequest = {
+  ...base,
+  command: { type: 'road_update', corridorId: 'Cuttack–Paradeep Road', status: 'open', note: 'Routine exercise report.' },
+}
+
+function sizedRoadRequest(size: number): Uint8Array {
+  const encoder = new TextEncoder()
+  const json = JSON.stringify(roadRequest)
+  return encoder.encode(json + ' '.repeat(size - encoder.encode(json).byteLength))
+}
+
+function requestFromChunks(chunks: Uint8Array[], onCancel?: () => void): Request {
+  let index = 0
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (index < chunks.length) controller.enqueue(chunks[index++])
+      else controller.close()
+    },
+    cancel() { onCancel?.() },
+  }, { highWaterMark: 0 })
+  return new Request('https://example.invalid/operations', { method: 'POST', body })
+}
+
+Deno.test('Edge accepts a UTF-8 JSON stream at the 16 KiB body limit', async () => {
+  const body = sizedRoadRequest(16_384)
+  const split = body.indexOf(0xe2) + 1
+  const request = requestFromChunks([body.slice(0, split), body.slice(split)])
+  assert.deepEqual(await readOperationRequest(request), roadRequest)
+})
+
+Deno.test('Edge stops reading an ordinary JSON body once the byte limit is crossed', async () => {
+  const body = sizedRoadRequest(16_385)
+  let cancelled = false
+  const request = requestFromChunks([body.slice(0, 16_384), body.slice(16_384)], () => { cancelled = true })
+  await assert.rejects(() => readOperationRequest(request), { name: 'DomainError', status: 413 })
+  assert.equal(cancelled, true)
+})
+
+Deno.test('Edge rejects a malformed UTF-8 request as invalid JSON', async () => {
+  const request = requestFromChunks([new Uint8Array([0xc3])])
+  await assert.rejects(() => readOperationRequest(request), { name: 'DomainError', status: 400 })
 })

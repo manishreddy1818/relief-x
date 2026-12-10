@@ -7,18 +7,38 @@ import { invokeOperations, subscribeToWorkspace, supabase } from './supabase'
 const localActor: Actor = { id: 'exercise-controller', role: 'controller' }
 const defaultScenario: ScenarioId = 'chennai-flood'
 const storageKey = (id: ScenarioId) => `relief-x:exercise:v1:${id}`
+const storedCollections = ['zones', 'suppliers', 'vehicles', 'routes', 'roadReports', 'assessments', 'missions', 'executions', 'events'] as const
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isStoredRoute(value: unknown): boolean {
+  return isRecord(value) && typeof value.id === 'string' && typeof value.name === 'string'
+    && Array.isArray(value.points) && Array.isArray(value.corridors) && value.corridors.every((item: unknown) => typeof item === 'string')
+    && isRecord(value.evidence) && typeof value.evidence.source === 'string' && typeof value.evidence.observedAt === 'string'
+    && Number.isFinite(Date.parse(value.evidence.observedAt))
+}
 
 function readStoredExercise(id: ScenarioId): OperationState | null {
   try {
     const stored = localStorage.getItem(storageKey(id))
-    if (stored) {
-      const state = JSON.parse(stored) as OperationState
-      if (state.scenarioId === id && Number.isSafeInteger(state.revision)) return state
-    }
+    if (!stored) return null
+    const state: unknown = JSON.parse(stored)
+    if (!isRecord(state)) return null
+    const snapshot = state as Partial<OperationState>
+    if (snapshot.scenarioId !== id || typeof snapshot.revision !== 'number' || snapshot.revision < 0
+      || !Number.isSafeInteger(snapshot.revision) || typeof snapshot.updatedAt !== 'string'
+      || !Number.isFinite(Date.parse(snapshot.updatedAt))) return null
+    const hasCollections = storedCollections.every((key) => {
+      const records = snapshot[key]
+      return Array.isArray(records) && records.every(isRecord)
+    })
+    return hasCollections && snapshot.routes?.every(isStoredRoute) ? snapshot as OperationState : null
   } catch {
-    // Private browsing can disable browser storage.
+    // Unavailable storage or interrupted writes should not stop the exercise from opening.
+    return null
   }
-  return null
 }
 
 function exerciseResponse(id: ScenarioId): OperationResponse {

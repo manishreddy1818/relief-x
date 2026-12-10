@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { applyCommand } from '../functions/_shared/relief/engine.ts'
 import type { Actor, CommandOptions, OperationState, Route, Stock } from '../functions/_shared/relief/model.ts'
+import { assessRoute } from '../functions/_shared/relief/planning.ts'
 import { createScenarioState } from '../functions/_shared/relief/scenarios.ts'
 
 const now = new Date('2026-12-10T09:00:00.000Z')
@@ -60,6 +61,24 @@ test('passes structured data through four agents and plans within inventory and 
   assert.deepEqual(initial.missions, [])
 })
 
+test('mission trace records the constraints and eligible route alternatives used in selecting a proposal', async () => {
+  const result = await applyCommand(fixture(), { type: 'run' }, operator, options('selection'))
+  const output = result.executions.find(({ agent }) => agent === 'mission')?.output
+  const proposals = output?.proposals
+  assert.ok(Array.isArray(proposals))
+  const first = proposals[0]
+  assert.ok(first && typeof first === 'object' && !Array.isArray(first))
+  assert.equal(first.routeId, 'direct')
+  assert.equal(first.vehicleId, 'RX-01')
+  assert.deepEqual(first.selection, {
+    zonePriority: 'critical', routeRisk: 'low', distanceKm: 8, durationMin: 20, vehicleCapacity: 110, allocatedUnits: 98,
+    depotStockBefore: stock(68, 25, 5), zoneDemandBefore: stock(100, 30, 5),
+    alternatives: [{ routeId: 'alternative', supplierId: 'depot-b', risk: 'elevated', maxUnits: 110 }],
+  })
+  assert.ok(Array.isArray(output?.selectionOrder))
+  assert.ok(output.selectionOrder.indexOf('routeRisk') < output.selectionOrder.indexOf('allocatedUnits'))
+})
+
 test('approval reserves cargo without dispatch and controller dispatch deducts inventory exactly once', async () => {
   const { state: planned } = await applyCommand(fixture(), { type: 'run' }, operator, options('plan'))
   const missionId = planned.missions[0].id
@@ -111,12 +130,30 @@ test('recording departure preserves committed cargo and legacy en-route arrivals
   assert.deepEqual(heldOnRoad?.cargo, cargo)
   assert.match(heldOnRoad?.reviewNote ?? '', /Main Road/)
   assert.ok(!replanned.state.missions.some((mission) => mission.vehicleId === vehicleId && mission.status === 'pending_approval'))
+  await assert.rejects(() => applyCommand(replanned.state, { type: 'start_transit', missionId }, operator, options('closed-departure')), { status: 409 })
+  const { state: retrospective } = await applyCommand(replanned.state, { type: 'deliver', missionId }, operator, options('reported-arrival'))
+  assert.equal(retrospective.missions.find(({ id }) => id === missionId)?.status, 'delivered')
+  assert.deepEqual(retrospective.suppliers, dispatched.suppliers)
   const { state: underway } = await applyCommand(dispatched, { type: 'start_transit', missionId }, operator, options('depart'))
   assert.equal(underway.missions[0].status, 'en_route')
   assert.deepEqual(underway.suppliers, dispatched.suppliers)
   const legacy = createScenarioState('chennai-flood', now)
   const { state: arrived } = await applyCommand(legacy, { type: 'deliver', missionId: 'MS-013' }, operator, options('legacy-arrival'))
   assert.equal(arrived.missions.find(({ id }) => id === 'MS-013')?.status, 'delivered')
+})
+
+test('departure requires current vehicle readiness without charging committed cargo again', async () => {
+  const { state: pending } = await applyCommand(fixture(), { type: 'run' }, operator, options('plan'))
+  const { id: missionId, vehicleId } = pending.missions[0]
+  const { state: approved } = await applyCommand(pending, { type: 'approve', missionId }, controller, options('approve'))
+  const { state: dispatched } = await applyCommand(approved, { type: 'dispatch', missionId }, controller, options('dispatch'))
+  const { state: held } = await applyCommand(dispatched, { type: 'vehicle_update', vehicleId, availability: 'maintenance' }, operator, options('hold'))
+  await assert.rejects(() => applyCommand(held, { type: 'start_transit', missionId }, operator, options('departure-hold')), { status: 409 })
+  assert.deepEqual(held.suppliers, dispatched.suppliers)
+  const { state: ready } = await applyCommand(held, { type: 'vehicle_update', vehicleId, availability: 'available' }, operator, options('ready'))
+  const { state: departed } = await applyCommand(ready, { type: 'start_transit', missionId }, operator, options('departure'))
+  assert.equal(departed.missions.find(({ id }) => id === missionId)?.status, 'en_route')
+  assert.deepEqual(departed.suppliers, dispatched.suppliers)
 })
 
 test('cancellation releases approvals and failure holds the vehicle without restoring cargo', async () => {
@@ -207,6 +244,31 @@ test('falls back to deterministic results after two rejected advisory attempts',
   assert.equal(result.executions.at(-1)?.reasoningSource, 'deterministic')
 })
 
+test('execution retention keeps whole planning runs when advisory retries cross the record limit', async () => {
+  const initial = fixture()
+  const sample = await applyCommand(initial, { type: 'run' }, operator, options('sample'))
+  initial.executions = Array.from({ length: 49 }, (_, index) => sample.executions.map((record) => ({
+    ...record, id: `historical-${index}:${record.agent}`, runId: `historical-${index}`,
+  }))).flat()
+  let retried = false
+  const result = await applyCommand(initial, { type: 'run' }, operator, {
+    ...options('newest'),
+    advise: async ({ agent }) => {
+      if (agent === 'situation' && !retried) {
+        retried = true
+        throw new Error('Temporary advisory failure')
+      }
+      return { summary: 'Review the reported conditions.' }
+    },
+  })
+  assert.equal(result.executions.length, 5)
+  const recent = result.state.executions
+  assert.equal(recent.filter(({ runId }) => runId === 'newest').length, 5)
+  assert.equal(recent.filter(({ runId }) => runId === 'historical-47').length, 4)
+  assert.equal(recent.filter(({ runId }) => runId === 'historical-48').length, 0)
+  assert.ok(recent.length <= 200)
+})
+
 test('a road closure replaces an approved plan while retaining dispatched cargo and route', async () => {
   const initial = fixture()
   initial.zones[0].demand = stock(165, 30, 5)
@@ -266,6 +328,49 @@ test('an open segment report does not promote missing route-wide evidence', asyn
     { risk: 'unknown', dispatchable: false }, { risk: 'unknown', dispatchable: false },
   ])
   assert.deepEqual(state.missions, [])
+})
+
+for (const status of ['closed', 'unverified'] as const) {
+  test(`a previously ${status} corridor requires fresh route-wide inspection after reopening`, async () => {
+    const { state: pending } = await applyCommand(fixture(), { type: 'run' }, operator, options('plan'))
+    const missionId = pending.missions[0].id
+    const { state: approved } = await applyCommand(pending, { type: 'approve', missionId }, controller, options('approve'))
+    const { state: restricted } = await applyCommand(approved, {
+      type: 'road_update', corridorId: 'Main Road', status, note: 'Field desk reports restricted access.',
+    }, operator, options('restrict', new Date(now.getTime() + 10_000)))
+    const { state: reopened } = await applyCommand(restricted, {
+      type: 'road_update', corridorId: 'Main Road', status: 'open', note: 'Segment reported open.',
+    }, operator, options('reopen', new Date(now.getTime() + 20_000)))
+    assert.equal(reopened.assessments.find(({ routeId }) => routeId === 'direct')?.risk, 'unknown')
+    assert.equal(reopened.routes.find(({ id }) => id === 'direct')?.evidence.status, 'unverified')
+    assert.equal(reopened.assessments.find(({ routeId }) => routeId === 'alternative')?.risk, 'elevated')
+    assert.equal(reopened.missions.find(({ id }) => id === missionId)?.approval, undefined)
+    assert.ok(!reopened.missions.some(({ routeId, status: phase }) => routeId === 'direct' && phase === 'pending_approval'))
+
+    const { state: verified } = await applyCommand(reopened, {
+      type: 'confirm_route', routeId: 'direct', note: 'Controller reinspected the complete exercise route.',
+    }, controller, options('inspect', new Date(now.getTime() + 30_000)))
+    assert.equal(verified.assessments.find(({ routeId }) => routeId === 'direct')?.risk, 'low')
+    const replacement = verified.missions.find(({ routeId, status: phase }) => routeId === 'direct' && phase === 'pending_approval')
+    assert.ok(replacement)
+    assert.notEqual(replacement.id, missionId)
+    assert.equal(replacement.approval, undefined)
+  })
+}
+
+test('malformed coordinates make verified route records ineligible', () => {
+  const route = fixture().routes[0]
+  const invalid: Route['points'][] = [
+    [[Number.NaN, 80], [13, 81]],
+    [[13, Number.POSITIVE_INFINITY], [13, 81]],
+    [[-91, 80], [13, 81]],
+    [[13, 181], [13, 81]],
+  ]
+  for (const points of invalid) {
+    const assessment = assessRoute({ ...route, points }, [], now)
+    assert.equal(assessment.risk, 'unknown')
+    assert.equal(assessment.dispatchable, false)
+  }
 })
 
 test('controller route inspection restores expired exercise evidence while closures remain blocked', async () => {

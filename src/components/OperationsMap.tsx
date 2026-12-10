@@ -3,6 +3,7 @@ import L from 'leaflet'
 import type { FeatureCollection, Geometry } from 'geojson'
 import { Crosshair, Layers3, Minus, Plus } from 'lucide-react'
 import type { OperationState, Position, Risk, Scenario, Vehicle } from '../../supabase/functions/_shared/relief/model.ts'
+import { hasValidRoutePoints } from '../../supabase/functions/_shared/relief/planning.ts'
 import { getVehiclePlacement } from '../lib/operations-directory'
 import overview from './map-overview.json'
 import 'leaflet/dist/leaflet.css'
@@ -70,7 +71,7 @@ function frameMap(map: L.Map, scenario: Scenario, state: OperationState) {
   const points = [
     ...state.zones.map((zone) => zone.position),
     ...state.suppliers.map((supplier) => supplier.position),
-    ...state.routes.flatMap((route) => route.points),
+    ...state.routes.flatMap((route) => hasValidRoutePoints(route.points) ? route.points : []),
   ]
   if (points.length < 2) {
     map.setView(scenario.center, 12)
@@ -136,21 +137,51 @@ function mapMarker(map: L.Map, group: L.LayerGroup, {
   }).on('remove', () => map.off('moveend resize', positionLabel)).addTo(group)
 }
 
+interface RouteLayers {
+  name: string
+  risk: Risk
+  outline: L.Polyline
+  hit: L.Polyline
+  stroke: L.Polyline
+}
+
 function drawRoutes(group: L.LayerGroup, state: OperationState, select: (id: string) => void) {
+  const routes = new Map<string, RouteLayers>()
+  const risks = new Map(state.assessments.map(({ routeId, risk }) => [routeId, risk]))
   for (const route of state.routes) {
-    if (route.points.length < 2) continue
-    const risk = state.assessments.find((item) => item.routeId === route.id)?.risk ?? 'unknown'
-    const { description, color, weight, dashArray } = routeRiskDisplay[risk]
-    L.polyline(route.points, {
+    if (!hasValidRoutePoints(route.points)) continue
+    const risk = risks.get(route.id) ?? 'unknown'
+    const { color, weight, dashArray } = routeRiskDisplay[risk]
+    const outline = L.polyline(route.points, {
       pane: 'operations-routes', color: '#090e19', weight: weight + 2, dashArray, opacity: 0.92, interactive: false,
     }).addTo(group)
     const hit = L.polyline(route.points, {
       pane: 'operations-routes', className: 'operations-map__route-hit', color: '#35b9f5', weight: 16, opacity: 0,
     }).on('click', () => select(route.id))
-    hit.on('add', () => accessibleSelect(hit.getElement(), `${route.name}, ${description}`, () => select(route.id))).addTo(group)
-    L.polyline(route.points, {
+    const stroke = L.polyline(route.points, {
       color, weight, dashArray, opacity: 1, pane: 'operations-routes', className: `operations-map__route--${risk}`, interactive: false,
-    }).addTo(group)
+    })
+    const layers = { name: route.name, risk, outline, hit, stroke }
+    hit.on('add', () => accessibleSelect(hit.getElement(), `${layers.name}, ${routeRiskDisplay[layers.risk].description}`, () => select(route.id))).addTo(group)
+    stroke.addTo(group)
+    routes.set(route.id, layers)
+  }
+  return routes
+}
+
+function updateRouteRisks(routes: Map<string, RouteLayers>, assessments: OperationState['assessments']) {
+  const risks = new Map(assessments.map(({ routeId, risk }) => [routeId, risk]))
+  for (const [id, route] of routes) {
+    const risk = risks.get(id) ?? 'unknown'
+    if (route.risk === risk) continue
+    const { description, color, weight, dashArray } = routeRiskDisplay[risk]
+    const className = `operations-map__route--${risk}`
+    // Updating the existing Leaflet paths preserves the current keyboard focus.
+    route.outline.setStyle({ weight: weight + 2, dashArray })
+    route.stroke.setStyle({ color, weight, dashArray, className })
+    route.stroke.getElement()?.classList.replace(`operations-map__route--${route.risk}`, className)
+    route.hit.getElement()?.setAttribute('aria-label', `${route.name}, ${description}`)
+    route.risk = risk
   }
 }
 
@@ -200,10 +231,14 @@ function routeMiddle(points: Position[]): Position {
   return points[0]
 }
 
+function findClosureRoute(routes: OperationState['routes'], corridorId: string) {
+  return routes.find((route) => route.corridors.includes(corridorId) && hasValidRoutePoints(route.points))
+}
+
 function drawClosures(map: L.Map, group: L.LayerGroup, state: OperationState, select: (id: string) => void) {
   for (const report of state.roadReports) {
     if (report.status !== 'closed') continue
-    const route = state.routes.find((item) => item.points.length > 1 && item.corridors.includes(report.corridorId))
+    const route = findClosureRoute(state.routes, report.corridorId)
     if (!route) continue
     const tooltip = 'Report location approximated on affected route.'
     mapMarker(map, group, {
@@ -285,6 +320,8 @@ export function OperationsMap({ scenario, state, expanded, onZoneSelect, onRoute
   const host = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
   const overlays = useRef<MapGroups | null>(null)
+  const previousOverlayState = useRef<OperationState | null>(null)
+  const routeLayers = useRef<Map<string, RouteLayers> | null>(null)
   const layerButton = useRef<HTMLButtonElement>(null)
   const viewRef = useRef({ scenario, state })
   const callbacks = useRef({ onZoneSelect, onRouteSelect, onSupplierSelect, onVehicleSelect, onDestinationSelect })
@@ -293,7 +330,9 @@ export function OperationsMap({ scenario, state, expanded, onZoneSelect, onRoute
   const [layers, setLayers] = useState<Record<LayerId, boolean>>({ zones: true, depots: true, fleet: false, destinations: false, closures: true, routes: true })
   const layersId = useId()
   const scenarioId = scenario.id
-  const showsClosures = layers.closures && state.roadReports.some((report) => report.status === 'closed' && state.routes.some((route) => route.points.length > 1 && route.corridors.includes(report.corridorId)))
+  const showsClosures = layers.closures && state.roadReports.some((report) =>
+    report.status === 'closed' && findClosureRoute(state.routes, report.corridorId) !== undefined,
+  )
 
   useEffect(() => {
     viewRef.current = { scenario, state }
@@ -360,6 +399,8 @@ export function OperationsMap({ scenario, state, expanded, onZoneSelect, onRoute
       map.remove()
       mapRef.current = null
       overlays.current = null
+      previousOverlayState.current = null
+      routeLayers.current = null
     }
   }, [])
 
@@ -375,36 +416,58 @@ export function OperationsMap({ scenario, state, expanded, onZoneSelect, onRoute
     const map = mapRef.current
     const groups = overlays.current
     if (!map || !groups) return
-    for (const group of Object.values(groups)) group.clearLayers()
-
-    for (const zone of state.zones) {
-      const color = levelColors[zone.severity]
-      L.circle(zone.position, {
-        pane: 'operations-zones', radius: zone.radiusMeters, color, weight: 1.5, opacity: 0.76,
-        fillColor: color, fillOpacity: 0.16, dashArray: '4 4', interactive: false,
-      }).addTo(groups.zones)
-      const west = zone.id === 'velachery' || zone.id === 'saidapet' || zone.id === 'z4'
-      mapMarker(map, groups.zones, {
-        point: zone.position, label: zone.name, ariaLabel: `${zone.name}, ${zone.severity} affected zone`,
-        style: `zone--${zone.severity}`, side: west ? 'left' : 'right', select: () => callbacks.current.onZoneSelect(zone.id),
-      })
+    const previous = previousOverlayState.current
+    if (previous?.zones !== state.zones) {
+      groups.zones.clearLayers()
+      for (const zone of state.zones) {
+        const color = levelColors[zone.severity]
+        L.circle(zone.position, {
+          pane: 'operations-zones', radius: zone.radiusMeters, color, weight: 1.5, opacity: 0.76,
+          fillColor: color, fillOpacity: 0.16, dashArray: '4 4', interactive: false,
+        }).addTo(groups.zones)
+        const west = zone.id === 'velachery' || zone.id === 'saidapet' || zone.id === 'z4'
+        mapMarker(map, groups.zones, {
+          point: zone.position, label: zone.name, ariaLabel: `${zone.name}, ${zone.severity} affected zone`,
+          style: `zone--${zone.severity}`, side: west ? 'left' : 'right', select: () => callbacks.current.onZoneSelect(zone.id),
+        })
+      }
     }
 
-    for (const supplier of state.suppliers) {
-      const east = supplier.id === 'taramani' || supplier.id === 's3'
-      mapMarker(map, groups.depots, {
-        point: supplier.position, label: supplier.name, ariaLabel: `${supplier.name}, supply depot`, style: 'depot',
-        side: east ? 'right' : 'left', select: () => callbacks.current.onSupplierSelect(supplier.id),
-      })
+    if (previous?.suppliers !== state.suppliers) {
+      groups.depots.clearLayers()
+      for (const supplier of state.suppliers) {
+        const east = supplier.id === 'taramani' || supplier.id === 's3'
+        mapMarker(map, groups.depots, {
+          point: supplier.position, label: supplier.name, ariaLabel: `${supplier.name}, supply depot`, style: 'depot',
+          side: east ? 'right' : 'left', select: () => callbacks.current.onSupplierSelect(supplier.id),
+        })
+      }
     }
 
-    drawRoutes(groups.routes, state, (id) => callbacks.current.onRouteSelect(id))
-    drawClosures(map, groups.closures, state, (id) => callbacks.current.onRouteSelect(id))
-    drawDestinations(map, groups.destinations, state, (zoneId, missionId) => {
-      (callbacks.current.onDestinationSelect ?? callbacks.current.onZoneSelect)(zoneId, missionId)
-    })
-    const selectVehicle = callbacks.current.onVehicleSelect ? (id: string) => callbacks.current.onVehicleSelect?.(id) : undefined
-    drawFleet(map, groups.fleet, state, selectVehicle)
+    if (previous?.routes !== state.routes) {
+      groups.routes.clearLayers()
+      routeLayers.current = drawRoutes(groups.routes, state, (id) => callbacks.current.onRouteSelect(id))
+    } else if (previous.assessments !== state.assessments && routeLayers.current) {
+      updateRouteRisks(routeLayers.current, state.assessments)
+    }
+
+    if (previous?.roadReports !== state.roadReports || previous?.routes !== state.routes) {
+      groups.closures.clearLayers()
+      drawClosures(map, groups.closures, state, (id) => callbacks.current.onRouteSelect(id))
+    }
+    if (previous?.zones !== state.zones || previous?.missions !== state.missions) {
+      groups.destinations.clearLayers()
+      drawDestinations(map, groups.destinations, state, (zoneId, missionId) => {
+        (callbacks.current.onDestinationSelect ?? callbacks.current.onZoneSelect)(zoneId, missionId)
+      })
+    }
+    if (previous?.vehicles !== state.vehicles || previous?.zones !== state.zones || previous?.suppliers !== state.suppliers
+      || previous?.missions !== state.missions || previous?.events !== state.events) {
+      groups.fleet.clearLayers()
+      const selectVehicle = callbacks.current.onVehicleSelect ? (id: string) => callbacks.current.onVehicleSelect?.(id) : undefined
+      drawFleet(map, groups.fleet, state, selectVehicle)
+    }
+    previousOverlayState.current = state
   }, [state])
 
   useEffect(() => {

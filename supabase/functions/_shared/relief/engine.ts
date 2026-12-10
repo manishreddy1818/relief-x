@@ -1,4 +1,4 @@
-import { DomainError, resources } from './model.ts'
+import { DomainError, requiresController, resources } from './model.ts'
 import type {
   Actor, AgentExecution, Command, CommandOptions, CommandResult, Mission, OperationEvent, OperationState,
 } from './model.ts'
@@ -6,20 +6,26 @@ import {
   assessRoute, availableStock, fitsStock, missionUnderway, runPlanning, stockIsValid, stockTotal, subtractStock, unmetStock, vehicleOccupied,
 } from './planning.ts'
 
-function validateAssignment(state: OperationState, mission: Mission, now: Date) {
+function requireRouteAndVehicle(state: OperationState, mission: Mission, now: Date) {
   const route = state.routes.find((item) => item.id === mission.routeId)
   const vehicle = state.vehicles.find((item) => item.id === mission.vehicleId)
-  const supplier = state.suppliers.find((item) => item.id === mission.supplierId)
-  const zone = state.zones.find((item) => item.id === mission.zoneId)
-  if (!route || !vehicle || !supplier || !zone || route.zoneId !== zone.id || route.supplierId !== supplier.id) {
-    throw new DomainError('The route, depot, zone or vehicle assignment is incomplete. Run the agents again.', 409)
+  if (!route || !vehicle || route.zoneId !== mission.zoneId || route.supplierId !== mission.supplierId) {
+    throw new DomainError('The route or vehicle assignment is incomplete. Run the agents again.', 409)
   }
-  if (mission.priority !== zone.severity) throw new DomainError('Zone priority changed since the mission was proposed.', 409)
   const risk = assessRoute(route, state.roadReports, now)
   if (!risk.dispatchable) throw new DomainError(risk.summary, 409)
   if (vehicle.availability !== 'available' || vehicleOccupied(state, vehicle.id, mission.id)) {
     throw new DomainError('The assigned vehicle is unavailable. Run the agents again.', 409)
   }
+  return { route, vehicle }
+}
+
+function validateAssignment(state: OperationState, mission: Mission, now: Date) {
+  const supplier = state.suppliers.find((item) => item.id === mission.supplierId)
+  const zone = state.zones.find((item) => item.id === mission.zoneId)
+  if (!supplier || !zone) throw new DomainError('The depot or zone assignment is incomplete. Run the agents again.', 409)
+  if (mission.priority !== zone.severity) throw new DomainError('Zone priority changed since the mission was proposed.', 409)
+  const { route, vehicle } = requireRouteAndVehicle(state, mission, now)
   if (!stockIsValid(mission.cargo) || stockTotal(mission.cargo) === 0
     || !Number.isSafeInteger(vehicle.capacity) || stockTotal(mission.cargo) > vehicle.capacity
     || !fitsStock(availableStock(state, supplier, mission.id), mission.cargo)
@@ -55,8 +61,7 @@ export async function applyCommand(
   if (!actor?.id?.trim() || (actor.role !== 'operator' && actor.role !== 'controller')) {
     throw new DomainError('This operation requires an authorised operator.', 403)
   }
-  if ((command.type === 'approve' || command.type === 'dispatch' || command.type === 'confirm_route' || command.type === 'cancel_mission')
-    && actor.role !== 'controller') {
+  if (requiresController(command.type) && actor.role !== 'controller') {
     throw new DomainError('This operation requires a controller.', 403)
   }
   if (!options.requestId?.trim() || !Number.isFinite(options.now.getTime())) {
@@ -162,15 +167,22 @@ export async function applyCommand(
         throw new DomainError('The requested road corridor was not found.', 404)
       }
       const note = command.note.trim()
+      const prior = state.roadReports.find(({ corridorId }) => corridorId === command.corridorId)
+      const reopening = command.status === 'open' && (prior?.status === 'closed' || prior?.status === 'unverified')
+      const routes = reopening ? state.routes.map((route) => (
+        route.corridors.includes(command.corridorId) && route.evidence?.status === 'confirmed_open'
+          ? { ...route, evidence: { ...route.evidence, status: 'unverified' as const } }
+          : route
+      )) : state.routes
       state = {
-        ...state,
+        ...state, routes,
         roadReports: [
           { corridorId: command.corridorId, status: command.status, note, reportedAt: at, provenance: options.provenance, actorId: actor.id },
           ...state.roadReports.filter(({ corridorId }) => corridorId !== command.corridorId),
         ],
       }
       const title = command.status === 'closed' ? 'Road closure reported' : command.status === 'open' ? 'Road opening reported' : 'Road access awaiting verification'
-      record('road', title, [command.corridorId, note].filter(Boolean).join(' · '), command.corridorId)
+      record('road', title, [command.corridorId, note, reopening && 'Fresh route-wide inspection required.'].filter(Boolean).join(' · '), command.corridorId)
       await plan()
       break
     }
@@ -259,6 +271,7 @@ export async function applyCommand(
         record('planning', `Mission ${mission.id} submitted for approval`, `${destination} · ${mission.vehicleId}`, mission.id)
       } else if (command.type === 'start_transit') {
         if (mission.status !== 'dispatched') throw new DomainError('Only dispatched missions can be marked en route.', 409)
+        requireRouteAndVehicle(state, mission, options.now)
         setMission({ ...mission, status: 'en_route', updatedAt: at })
         record('dispatch', `Mission ${mission.id} departure recorded`, `${destination} · ${mission.vehicleId}`, mission.id)
       } else if (command.type === 'cancel_mission' || command.type === 'fail_mission') {
@@ -289,10 +302,17 @@ export async function applyCommand(
       throw new DomainError('That operation is not supported.')
   }
 
+  const history = executions.concat(previous.executions)
+  const recent = history.slice(0, 200)
+  const splitRunId = history[recent.length]?.runId
+  // Drop a run that crosses the snapshot limit so its retained trace contains every attempt.
+  const complete = splitRunId && splitRunId === recent.at(-1)?.runId
+    ? recent.filter(({ runId }) => runId !== splitRunId)
+    : recent
   state = {
     ...state, revision: previous.revision + 1, updatedAt: at,
     events: [...events].reverse().concat(previous.events).slice(0, 160),
-    executions: executions.concat(previous.executions).slice(0, 200),
+    executions: complete,
   }
   return { state, events, executions }
 }

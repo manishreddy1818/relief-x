@@ -5,9 +5,7 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import type { AgentExecution, AgentId, EventKind, Mission, OperationState, Scenario } from '../../supabase/functions/_shared/relief/model.ts'
 import { agentIds, resources } from '../../supabase/functions/_shared/relief/model.ts'
-import { assessRoute } from '../../supabase/functions/_shared/relief/planning.ts'
 import { agentDisplay } from '../lib/presentation'
-import { useRouteEvidenceTime } from '../lib/route-evidence-time'
 import { cargoLabel, clockTime, missionStatuses, number, since, total } from '../lib/utils'
 import { Button } from './ui/button'
 import { RiskBadge, SeverityBadge } from './ui/operation-detail'
@@ -161,10 +159,7 @@ export function MissionTable({ state, open, compact, goMissions, missions }: {
   state: OperationState; open: (detail: Detail) => void; compact?: boolean; goMissions?: () => void; missions?: Mission[]
 }) {
   const items = missions ?? state.missions.filter((mission) => mission.status !== 'superseded').slice(0, 4)
-  const evidenceTime = useRouteEvidenceTime(state.updatedAt)
-  const routeRisk = new Map(compact ? [] : state.routes.map((route) => [
-    route.id, assessRoute(route, state.roadReports, evidenceTime).risk,
-  ] as const))
+  const routeRisk = new Map(compact ? [] : state.assessments.map(({ routeId, risk }) => [routeId, risk] as const))
   const heading = compact ? 'Delivery missions' : 'Mission register'
   return <section className="panel mission-panel" data-compact={compact || undefined} aria-label={heading}>
     <header className="panel-header"><div className="panel-heading"><span className="panel-heading-icon"><Truck size={17} /></span><div><h2>{heading}</h2>{!compact && <p>{number.format(items.length)} {items.length === 1 ? 'matching mission' : 'matching missions'}</p>}</div></div>

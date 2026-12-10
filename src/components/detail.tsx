@@ -15,6 +15,7 @@ import { DetailHeader, Message, RiskBadge, SeverityBadge, StockList } from './ui
 type DetailProps = {
   detail: Detail; state: OperationState; actor: Actor; working: Command['type'] | null;
   onClose: () => void; open: (detail: Detail) => void;
+  onCloseAutoFocus: (event: Event) => void;
   run: (command: Command, success?: string) => Promise<boolean>;
   resetExercise?: () => Promise<void>;
   notice?: { message: string; type: 'success' | 'error' } | null;
@@ -167,7 +168,7 @@ export function DetailDialog(props: DetailProps) {
       {supabase ? <Button onClick={() => { void supabase?.auth.signOut().then(onClose) }}><Radio size={15} />Sign out</Button>
         : <details className="reset-exercise"><summary>Reset this exercise</summary><p className="detail-copy">Restore the original scenario and clear changes from this browser.</p><Button variant="danger" disabled={working !== null} onClick={() => { void props.resetExercise?.().then(onClose) }}>Restore original scenario</Button></details>}</>
   }
-  return <Dialog open onOpenChange={(isOpen) => { if (!isOpen) onClose() }}><DialogContent className={`detail-shell detail-shell--${detail.kind}`}>
+  return <Dialog open onOpenChange={(isOpen) => { if (!isOpen) onClose() }}><DialogContent className={`detail-shell detail-shell--${detail.kind}`} onCloseAutoFocus={props.onCloseAutoFocus}>
     {content ?? <DetailHeader title="Record unavailable" description="This record is outside the current exercise." />}
     {props.notice && <div role={props.notice.type === 'error' ? 'alert' : 'status'}>
       <Message alert={props.notice.type === 'error'}>{props.notice.message}</Message>

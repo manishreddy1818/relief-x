@@ -9,7 +9,7 @@ supabase db push
 supabase functions deploy operations --use-api
 ```
 
-Apply the mission lifecycle migration with `supabase db push` before deploying the V2 Edge Function. It extends the command allowlist while preserving workspace snapshots and audit history.
+Apply the mission lifecycle migration with `supabase db push` before deploying the updated `operations` Edge Function. It extends the command allowlist while preserving workspace snapshots and audit history.
 
 Create an exercise account under Authentication → Users in the Supabase dashboard. Assign its role in the SQL Editor using its Auth user ID. The project shares the four scenarios with every member. Roles control operational actions.
 
@@ -29,7 +29,7 @@ An operator can hold a proposal as a planned draft and submit it after the engin
 
 Controllers can record a new simulated route inspection with a note after exercise route evidence expires. The operation records the attestation in the audit trail and reruns planning with the latest corridor reports and hazard information. Reported closures continue to block affected routes.
 
-Copy `.env.example` to `.env.local` and enter the project URL and publishable key. Set `VITE_SUPABASE_ANON_KEY` instead if using a legacy anon key. Rebuild the application after setting these Vite variables. Edge Functions receive `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` from Supabase. Store service credentials and optional provider keys as backend secrets.
+Copy `.env.example` to `.env.local` and enter the project URL and publishable key. Set `VITE_SUPABASE_ANON_KEY` instead if using a legacy anon key. Rebuild the application after setting these Vite variables. Vite validates both public key slots before compiling. Edge Functions receive `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` from Supabase. Store service credentials and optional provider keys as backend secrets.
 
 ## Optional external context and summaries
 

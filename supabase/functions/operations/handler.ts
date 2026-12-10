@@ -2,20 +2,17 @@ import { createClient } from 'npm:@supabase/supabase-js@2.120.0'
 import type { PostgrestError, SupabaseClient } from 'npm:@supabase/supabase-js@2.120.0'
 import { corsHeaders } from 'npm:@supabase/supabase-js@2.120.0/cors'
 import { applyCommand } from '../_shared/relief/engine.ts'
-import { DomainError } from '../_shared/relief/model.ts'
+import { DomainError, isPlanningCommand, requiresController } from '../_shared/relief/model.ts'
 import type { Actor, Command, OperationRequest, OperationResponse, OperationState, ScenarioId } from '../_shared/relief/model.ts'
 import { createScenarioState } from '../_shared/relief/scenarios.ts'
 import { createAdviser, getExternalContext } from './providers.ts'
-import { isSameCommand, parseOperationRequest, requiredBearerToken } from './request.ts'
+import { isSameCommand, readOperationRequest, requiredBearerToken } from './request.ts'
 
 const headers = {
   ...corsHeaders,
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Cache-Control': 'no-store',
 }
-
-const planningCommands: Command['type'][] = ['run', 'inventory_update', 'road_update', 'confirm_route', 'zone_update', 'vehicle_update']
-const controllerCommands: Command['type'][] = ['confirm_route', 'approve', 'dispatch', 'cancel_mission']
 
 function json(data: OperationResponse | { error: string }, status = 200): Response {
   return Response.json(data, { status, headers })
@@ -59,7 +56,7 @@ async function readState(service: SupabaseClient, scenarioId: ScenarioId): Promi
 
 function requireCommandRole(actor: Actor, command: Command): void {
   if (actor.role === 'viewer') throw new DomainError('Your role can view this exercise only.', 403)
-  if (controllerCommands.includes(command.type) && actor.role !== 'controller') {
+  if (requiresController(command.type) && actor.role !== 'controller') {
     throw new DomainError('This operation requires a controller.', 403)
   }
 }
@@ -84,7 +81,7 @@ async function runCommand(
   }
   if (expectedRevision !== state.revision) throw new DomainError('The exercise changed. Refresh and retry the operation.', 409)
 
-  const plans = planningCommands.includes(command.type)
+  const plans = isPlanningCommand(command.type)
   const external = plans ? await getExternalContext(state) : undefined
   const result = await applyCommand(state, command, actor, {
     requestId,
@@ -107,25 +104,13 @@ async function runCommand(
   return committed.data as OperationState
 }
 
-async function readPayload(request: Request): Promise<OperationRequest> {
-  const raw = await request.text()
-  if (raw.length > 16_384) throw new DomainError('The request body is too large.', 413)
-  let value: unknown
-  try {
-    value = JSON.parse(raw)
-  } catch {
-    throw new DomainError('Expected a JSON operations request.')
-  }
-  return parseOperationRequest(value)
-}
-
 export async function handleOperation(request: Request): Promise<Response> {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers })
   if (request.method !== 'POST') return json({ error: 'Use POST for operations requests.' }, 405)
 
   try {
     const token = requiredBearerToken(request.headers)
-    const payload = await readPayload(request)
+    const payload = await readOperationRequest(request)
     const service = serviceClient()
     const actor = await requireMember(service, token)
     const state = payload.action === 'snapshot'

@@ -4,6 +4,7 @@ import type { Command, OperationRequest } from '../_shared/relief/model.ts'
 
 const entityId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/)
 const quantity = z.number().int().min(0).max(1_000_000_000)
+const bodyLimitBytes = 16_384
 
 const commandSchema: z.ZodType<Command> = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('run') }),
@@ -46,6 +47,31 @@ export function parseOperationRequest(body: unknown): OperationRequest {
   if (result.success) return result.data
   const field = result.error.issues[0]?.path.map(String).join('.')
   throw new DomainError(field ? `Invalid value for ${field}.` : 'Invalid operations request.')
+}
+
+export async function readOperationRequest(request: Request): Promise<OperationRequest> {
+  const reader = request.body?.getReader()
+  if (!reader) throw new DomainError('Expected a JSON operations request.')
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  let bytesRead = 0
+  let raw = ''
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      bytesRead += value.byteLength
+      if (bytesRead > bodyLimitBytes) throw new DomainError('The request body is too large.', 413)
+      raw += decoder.decode(value, { stream: true })
+    }
+    return parseOperationRequest(JSON.parse(raw + decoder.decode()))
+  } catch (error) {
+    void reader.cancel().catch(() => {})
+    if (error instanceof DomainError) throw error
+    throw new DomainError('Expected a JSON operations request.')
+  } finally {
+    reader.releaseLock()
+  }
 }
 
 export function isSameCommand(stored: unknown, command: Command): boolean {

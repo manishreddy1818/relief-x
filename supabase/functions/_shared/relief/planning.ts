@@ -59,6 +59,16 @@ export function missionUnderway({ status }: Mission): boolean {
   return status === 'dispatched' || status === 'en_route'
 }
 
+export function hasValidRoutePoints(points: unknown): points is Route['points'] {
+  if (!Array.isArray(points) || points.length < 2) return false
+  for (const point of points) {
+    if (!Array.isArray(point) || point.length !== 2) return false
+    const [latitude, longitude] = point
+    if (!Number.isFinite(latitude) || Math.abs(latitude) > 90 || !Number.isFinite(longitude) || Math.abs(longitude) > 180) return false
+  }
+  return true
+}
+
 export function assessRoute(route: Route, reports: RoadReport[], now: Date): RouteAssessment {
   const assessedAt = now.toISOString()
   function assessment(risk: RouteAssessment['risk'], summary: string): RouteAssessment {
@@ -87,7 +97,7 @@ export function assessRoute(route: Route, reports: RoadReport[], now: Date): Rou
   }
 
   if (!Number.isFinite(route.distanceKm) || route.distanceKm <= 0 || !Number.isFinite(route.durationMin)
-    || route.durationMin <= 0 || route.points.length < 2) return assessment('unknown', 'Route geometry and travel estimates are incomplete.')
+    || route.durationMin <= 0 || !hasValidRoutePoints(route.points)) return assessment('unknown', 'Route geometry and travel estimates are incomplete.')
   if (route.hazard === 'high') return assessment('high', 'High reported hazard exposure holds this route.')
   const provenance = evidence.provenance === 'exercise' ? 'Exercise' : evidence.provenance === 'operator' ? 'Operator-reported' : 'External'
   if (route.hazard === 'moderate') return assessment('elevated', `${provenance} access evidence. Elevated reported hazard exposure.`)
@@ -140,6 +150,26 @@ function fitCargo(demand: Stock, supply: Stock, capacity: number): Stock {
 }
 
 type Candidate = { route: RouteChoice; vehicle: Vehicle; cargo: Stock; units: number }
+type FeasibleRoute = Pick<RouteChoice, 'routeId' | 'supplierId' | 'risk'> & { maxUnits: number }
+type MissionProposal = {
+  mission: Mission
+  selection: {
+    zonePriority: Severity
+    routeRisk: RouteChoice['risk']
+    distanceKm: number
+    durationMin: number
+    vehicleCapacity: number
+    allocatedUnits: number
+    depotStockBefore: Stock
+    zoneDemandBefore: Stock
+    alternatives: FeasibleRoute[]
+  }
+}
+
+const selectionOrder = [
+  'zonePriority', 'estimatedPopulation', 'zoneId', 'routeRisk', 'allocatedUnits',
+  'distanceKm', 'durationMin', 'vehicleCapacity', 'routeId', 'vehicleId',
+]
 
 function compareCandidates(a: Candidate, b: Candidate): number {
   const risk = (route: RouteChoice) => route.risk === 'low' ? 0 : 1
@@ -167,7 +197,7 @@ function missionAgent(state: OperationState, demands: Demand[], supplies: Supply
       demandByZone.set(mission.zoneId, subtractStock(demand, mission.cargo))
     }
   }
-  const proposed: Mission[] = []
+  const proposals: MissionProposal[] = []
   const unfilled: { zoneId: string; cargo: Stock }[] = []
   const existingDrafts = state.missions.filter((mission) => mission.status === 'pending_approval')
   let next = state.missions.reduce((max, mission) => {
@@ -180,14 +210,18 @@ function missionAgent(state: OperationState, demands: Demand[], supplies: Supply
     const approaches = choices.filter((route) => route.zoneId === demand.zoneId)
     while (stockTotal(remaining) > 0 && vehicles.length > 0) {
       let best: Candidate | undefined
+      const feasibleRoutes: FeasibleRoute[] = []
       for (const route of approaches) {
         const supply = stockByDepot.get(route.supplierId)
         if (!supply) continue
+        let maxUnits = 0
         for (const vehicle of vehicles) {
           const cargo = fitCargo(remaining, supply, vehicle.capacity)
           const candidate = { route, vehicle, cargo, units: stockTotal(cargo) }
+          maxUnits = Math.max(maxUnits, candidate.units)
           if (candidate.units > 0 && (!best || compareCandidates(candidate, best) < 0)) best = candidate
         }
+        if (maxUnits > 0) feasibleRoutes.push({ routeId: route.routeId, supplierId: route.supplierId, risk: route.risk, maxUnits })
       }
       if (!best) break
 
@@ -206,14 +240,22 @@ function missionAgent(state: OperationState, demands: Demand[], supplies: Supply
       if (!stockIsValid(cargo) || !fitsStock(remaining, cargo) || !fitsStock(supply, cargo) || stockTotal(cargo) > vehicle.capacity) {
         throw new DomainError('The proposed allocation did not pass validation.', 500)
       }
-      proposed.push(mission)
+      proposals.push({
+        mission,
+        selection: {
+          zonePriority: demand.severity, routeRisk: route.risk, distanceKm: route.distanceKm,
+          durationMin: route.durationMin, vehicleCapacity: vehicle.capacity, allocatedUnits: best.units,
+          depotStockBefore: supply, zoneDemandBefore: remaining,
+          alternatives: feasibleRoutes.filter(({ routeId }) => routeId !== route.routeId),
+        },
+      })
       vehicles.splice(vehicles.indexOf(vehicle), 1)
       stockByDepot.set(route.supplierId, subtractStock(supply, cargo))
       remaining = subtractStock(remaining, cargo)
     }
     if (stockTotal(remaining) > 0) unfilled.push({ zoneId: demand.zoneId, cargo: remaining })
   }
-  return { proposed, unfilled }
+  return { proposals, unfilled }
 }
 
 function isJson(value: unknown): value is JsonValue {
@@ -340,16 +382,18 @@ export async function runPlanning(state: OperationState, options: CommandOptions
       .map(({ routeId, summary }) => `${routeNames.get(routeId) ?? routeId} · ${summary}`),
   })
   const missionStart = elapsed()
-  const { proposed, unfilled } = missionAgent(state, demands, supplies, routes.choices, at(0))
+  const { proposals, unfilled } = missionAgent(state, demands, supplies, routes.choices, at(0))
+  const proposed = proposals.map(({ mission }) => mission)
   await recordAgent('mission', missionStart, `${proposed.length} relief ${proposed.length === 1 ? 'order' : 'orders'} ready for approval`, {
-    proposals: proposed.map(({ id, orderId, routeId, supplierId, vehicleId, zoneId, cargo, status }) => (
-      { id, orderId, routeId, supplierId, vehicleId, zoneId, cargo, status }
+    selectionOrder,
+    proposals: proposals.map(({ mission: { id, orderId, routeId, supplierId, vehicleId, zoneId, cargo, status }, selection }) => (
+      { id, orderId, routeId, supplierId, vehicleId, zoneId, cargo, status, selection }
     )),
     unmetAfterPlanning: unfilled,
   }, {
     inputSummary: `${routes.choices.length} eligible routes, ${state.vehicles.length} vehicle records and ${state.missions.filter(({ status }) => status === 'planned').length} held drafts considered.`,
-    recommendations: proposed.map(({ id, zoneId, cargo, vehicleId }) => (
-      `Review ${id} for ${stockTotal(cargo)} units to ${zoneNames.get(zoneId) ?? zoneId} using ${vehicleId}.`
+    recommendations: proposals.map(({ mission: { id, zoneId, supplierId, vehicleId }, selection }) => (
+      `Review ${id} for ${selection.allocatedUnits} units from ${depotNames.get(supplierId) ?? supplierId} to ${zoneNames.get(zoneId) ?? zoneId} via a route with ${selection.routeRisk} reported risk, using ${vehicleId}.`
     )),
     warnings: unfilled.map(({ zoneId, cargo }) => `${zoneNames.get(zoneId) ?? zoneId} has ${stockTotal(cargo)} units unassigned after planning.`),
   })

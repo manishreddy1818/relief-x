@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity, Bell, Boxes, ChevronDown, CircleCheck, ClipboardList, Clock3, Crosshair, FlaskConical, LayoutDashboard, LoaderCircle,
   LockKeyhole, MapPin, Network, Play, Radio, Truck, X,
 } from 'lucide-react'
 import type { FormEvent } from 'react'
 import type { Command, MissionStatus, ScenarioId } from '../supabase/functions/_shared/relief/model.ts'
+import { isPlanningCommand } from '../supabase/functions/_shared/relief/model.ts'
 import { assessRoute } from '../supabase/functions/_shared/relief/planning.ts'
 import { getScenario, scenarios } from '../supabase/functions/_shared/relief/scenarios.ts'
 import { AgentIntelligence } from './components/agent-intelligence'
@@ -28,8 +29,6 @@ const navigation = [
   { id: 'fleet', label: 'Fleet', compact: 'Fleet', icon: Truck },
   { id: 'agents', label: 'Agent Intelligence', compact: 'Agents', icon: Network },
 ] as const
-
-const planningCommands: Command['type'][] = ['run', 'road_update', 'inventory_update', 'confirm_route', 'zone_update', 'vehicle_update']
 
 function Wordmark({ goHome }: { goHome?: () => void }) {
   const content = <><span className="brand-symbol"><Crosshair size={25} strokeWidth={1.9} /></span><span className="brand-type"><strong>RELIEF<span>-X</span></strong><small>RESPONSE OPERATIONS</small></span></>
@@ -77,11 +76,13 @@ export default function App() {
   const [missionStatus, setMissionStatus] = useState<MissionStatus | 'all'>('all')
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [notice, setNotice] = useState<{ message: string; type: 'success' | 'error' } | null>(null)
+  const dialogFocus = useRef<{ origin: HTMLElement | SVGElement | null; open: boolean }>({ origin: null, open: false })
   const scenario = getScenario(scenarioId)
   const snapshot = useMemo(() => {
     if (!savedSnapshot) return null
     const { state } = savedSnapshot
-    const assessmentTime = new Date(Math.max(time, Date.parse(state.updatedAt)))
+    const recordedAt = Date.parse(state.updatedAt)
+    const assessmentTime = new Date(recordedAt > time ? recordedAt : time)
     const assessments = state.routes.map((route) => assessRoute(route, state.roadReports, assessmentTime))
     return { ...savedSnapshot, state: { ...state, assessments } }
   }, [savedSnapshot, time])
@@ -116,6 +117,8 @@ export default function App() {
   }, [mapExpanded, detail])
 
   function navigate(destination: View, status: MissionStatus | 'all' = 'all') {
+    if (document.activeElement?.closest('[role="dialog"]')) dialogFocus.current.origin = null
+    dialogFocus.current.open = false
     setView(destination)
     setMissionStatus(status)
     setMapExpanded(false)
@@ -124,15 +127,44 @@ export default function App() {
     window.scrollTo({ top: 0 })
   }
 
+  function rememberDialogOpener() {
+    const origin = document.activeElement
+    if ((origin instanceof HTMLElement || origin instanceof SVGElement) && origin !== document.body && !origin.closest('[role="dialog"]')) {
+      dialogFocus.current.origin = origin
+    }
+    dialogFocus.current.open = true
+  }
+
+  function restoreDialogFocus(event: Event) {
+    event.preventDefault()
+    if (dialogFocus.current.open) return
+    const origin = dialogFocus.current.origin
+    dialogFocus.current.origin = null
+    origin?.focus({ preventScroll: true })
+    if (document.activeElement !== origin) document.getElementById('main')?.focus({ preventScroll: true })
+  }
+
   function openDetail(next: Detail) {
+    rememberDialogOpener()
     setNotice(null)
     setDetail(next)
     setNotificationsOpen(false)
   }
 
+  function closeDetail() {
+    dialogFocus.current.open = false
+    setDetail(null)
+  }
+
   function openNotifications() {
+    rememberDialogOpener()
     setDetail(null)
     setNotificationsOpen(true)
+  }
+
+  function closeNotifications() {
+    dialogFocus.current.open = false
+    setNotificationsOpen(false)
   }
 
   function followSignal(destination: OperationalSignal['destination'], id: string) {
@@ -197,7 +229,7 @@ export default function App() {
       </div>
     </header>
 
-    <main className={`shell-content${view === 'overview' ? ' command-workspace' : ''}`} id="main">
+    <main className={`shell-content${view === 'overview' ? ' command-workspace' : ''}`} id="main" tabIndex={-1}>
       <header className={`page-header${view === 'overview' ? ' command-header' : ''}`}>
         <div>
           <div className="page-overline"><span>{view === 'overview' ? 'Incident overview' : scenario.name}</span><span className="mobile-incident-id mono">{scenario.incidentId}</span></div>
@@ -231,7 +263,7 @@ export default function App() {
             <aside className="command-rail" aria-label="Operational decisions">
               <div id="operations-alerts" tabIndex={-1}><AlertsPanel alerts={signals.alerts} criticalCount={criticalAlerts} onCritical={focusAlerts} onNavigate={followSignal} onViewAll={openNotifications} /></div>
               <ApprovalQueue count={pendingApprovals} onReview={reviewApprovals} />
-              <AgentPanel state={snapshot.state} executions={progress} busy={working !== null && planningCommands.includes(working)} open={openDetail} />
+              <AgentPanel state={snapshot.state} executions={progress} busy={working !== null && isPlanningCommand(working)} open={openDetail} />
             </aside>
             <OverviewMetrics state={snapshot.state} goZones={() => navigate('zones')} goSupply={() => navigate('supply')} goMissions={() => navigate('missions')} />
             <MissionTable state={snapshot.state} open={openDetail} compact goMissions={() => navigate('missions')} />
@@ -243,10 +275,10 @@ export default function App() {
       <footer className="app-footer"><span><FlaskConical size={13} /> Exercise data · Conditions and deployments are simulated</span><span className="mono">{scenario.incidentId} <i /> IST</span></footer>
     </main>
 
-    {snapshot && detail && <DetailDialog key={JSON.stringify(detail)} detail={detail} state={snapshot.state} actor={snapshot.actor} working={working} onClose={() => setDetail(null)} open={openDetail} run={run} resetExercise={resetExercise} notice={notice} />}
+    {snapshot && detail && <DetailDialog key={JSON.stringify(detail)} detail={detail} state={snapshot.state} actor={snapshot.actor} working={working} onClose={closeDetail} onCloseAutoFocus={restoreDialogFocus} open={openDetail} run={run} resetExercise={resetExercise} notice={notice} />}
 
     {snapshot && notificationsOpen && <NotificationsDialog notifications={signals.notifications} isRead={isRead} onMarkAll={markAll}
-      onNavigate={followSignal} onClose={() => setNotificationsOpen(false)} />}
+      onNavigate={followSignal} onClose={closeNotifications} onCloseAutoFocus={restoreDialogFocus} />}
 
     {notice && !detail && <div role={notice.type === 'error' ? 'alert' : 'status'} className={`toast toast-${notice.type}`}>
       {notice.type === 'success' ? <CircleCheck size={20} /> : <Activity size={20} />}<span>{notice.message}</span><Button variant="ghost" size="icon" aria-label="Dismiss notification" onClick={() => setNotice(null)}><X size={17} /></Button>
